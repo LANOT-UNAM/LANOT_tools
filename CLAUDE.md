@@ -52,6 +52,8 @@ Los tests del Skew-T que compilan un `.mg` se saltan solos si `mg` no está en e
 
 `docs/rendimiento_mapdrawer.md`: lo que se midió y cambió en el rendimiento de mapdrawer, lo que se decidió no hacer (reemplazar Pillow, varios recortes por corrida), el manejo de recursos con `recursos.sha256`, y el estado del despliegue en kawak/tahan. Dos pendientes: **decidir si los gpkg entran al repo**, y **verificar la primera pasada polar con el `.sif` en `fa99373`** (la lista está en `LANOT_procesamiento_polar/docs/estado_y_pendientes.md`).
 
+**Pendiente (2026-12-10): escalamiento sin interpolar.** Propuesta, aún sin aprobar ni implementar: `--resample {lanczos,nearest}` (por omisión `lanczos`) como modificador de `--scale` y `--outsize`, no como opción de escalamiento nueva. Hoy las dos usan LANCZOS fijo (`mapdrawer.py`, en el bloque de `args.scale` y en el de `--outsize`). Se eligió ese nombre por la convención de GDAL (`-r near`), rasterio y Pillow, y porque deja meter `bilinear` después; la alternativa más simple era un booleano `--nearest`. Faltan tres decisiones: (1) llevar `--resample` también a `geotiff2view`, que ya usa NEAREST de forma implícita cuando hay CPT, y dejar ese caso como valor automático; (2) las imágenes en modo `P` ya salen con NEAREST porque Pillow lo fuerza, así que la opción solo cambia RGB/RGBA/L; (3) si `nearest` debe afectar también la reproyección de `--o_crs`, que hoy usa `Resampling.bilinear`. La propuesta es que sí, para que "sin interpolar" valga en toda la cadena.
+
 ## Architecture
 
 The system has three CLI entry points and seven importable library modules:
