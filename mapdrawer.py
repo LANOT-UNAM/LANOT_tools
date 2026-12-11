@@ -66,7 +66,41 @@ def _crs_label(crs):
     return crs if len(crs) <= 80 else crs[:77] + '...'
 
 
-def warp_pil_image(img, src_crs, src_bounds, dst_crs):
+# --resample: un mismo nombre vale para escalar (Pillow) y para reproyectar
+# (rasterio). Solo los filtros que existen en las dos bibliotecas, para que
+# "nearest" signifique sin interpolar en toda la cadena. 'auto' conserva lo de
+# siempre: LANCZOS al escalar, bilinear al reproyectar.
+RESAMPLE_CHOICES = ('auto', 'nearest', 'bilinear', 'cubic', 'lanczos', 'average')
+
+_PIL_RESAMPLE = {
+    'nearest': Image.Resampling.NEAREST,
+    'bilinear': Image.Resampling.BILINEAR,
+    'cubic': Image.Resampling.BICUBIC,
+    'lanczos': Image.Resampling.LANCZOS,
+    'average': Image.Resampling.BOX,
+}
+
+
+def pil_resample(name='auto', mode=None, auto='lanczos'):
+    """Filtro de Pillow para --resample. Las imágenes en modo 'P' siempre usan
+    NEAREST: interpolar índices de paleta inventa colores (Pillow lo fuerza
+    igual)."""
+    if mode == 'P':
+        return Image.Resampling.NEAREST
+    if name in (None, 'auto'):
+        name = auto
+    return _PIL_RESAMPLE[name]
+
+
+def warp_resampling(name='auto'):
+    """Método de rasterio.warp para --resample; 'auto' es bilinear."""
+    from rasterio.warp import Resampling
+    if name in (None, 'auto'):
+        name = 'bilinear'
+    return getattr(Resampling, name)
+
+
+def warp_pil_image(img, src_crs, src_bounds, dst_crs, resample='auto'):
     """Reproyecta una imagen PIL de src_crs a dst_crs.
 
     Args:
@@ -74,6 +108,7 @@ def warp_pil_image(img, src_crs, src_bounds, dst_crs):
         src_crs (str): CRS de la imagen fuente (EPSG, Proj4 o WKT).
         src_bounds (tuple): Límites fuente (left, bottom, right, top) en unidades de src_crs.
         dst_crs (str): CRS destino (ej. 'epsg:3857').
+        resample (str): Uno de RESAMPLE_CHOICES; 'auto' es bilinear.
 
     Returns:
         tuple: (warped_img, dst_transform, dst_w, dst_h, new_bounds)
@@ -88,7 +123,6 @@ def warp_pil_image(img, src_crs, src_bounds, dst_crs):
 
     from rasterio.transform import from_bounds as transform_from_bounds
     from rasterio.warp import calculate_default_transform, reproject, transform_bounds
-    from rasterio.warp import Resampling
     from rasterio.crs import CRS
 
     src_crs_obj = CRS.from_user_input(src_crs)
@@ -121,11 +155,13 @@ def warp_pil_image(img, src_crs, src_bounds, dst_crs):
             src_crs=src_crs_obj,
             dst_transform=dst_transform,
             dst_crs=dst_crs_obj,
-            resampling=Resampling.bilinear,
+            resampling=warp_resampling(resample),
             src_nodata=None,
             dst_nodata=0,
         )
-        warped_bands.append(dst_band.astype(np.uint8))
+        # cubic y lanczos se pasan de 0-255 en los bordes; sin clip, astype
+        # daría la vuelta (256 -> 0) y dejaría píxeles negros o transparentes.
+        warped_bands.append(np.clip(dst_band, 0, 255).astype(np.uint8))
 
     warped_arr = np.dstack(warped_bands)  # H×W×4 (RGBA)
     warped_img = Image.fromarray(warped_arr, mode='RGBA')
@@ -1275,7 +1311,7 @@ def _filas_vacias_al_norte(img, fill):
     return len(vacia) if vacia.all() else int(np.argmin(vacia))
 
 
-def make_south_room(img, metadata, lat_south, compress=False, n_idx=None):
+def make_south_room(img, metadata, lat_south, compress=False, n_idx=None, resample='auto'):
     """
     Crea espacio vacío en la parte inferior de la imagen extendiendo los bounds al sur.
 
@@ -1329,8 +1365,7 @@ def make_south_room(img, metadata, lat_south, compress=False, n_idx=None):
 
     if compress:
         new_img = Image.new(img.mode, (W, H), fill)
-        resample = Image.Resampling.NEAREST if img.mode == 'P' else Image.Resampling.LANCZOS
-        small = img.resize((W, H - pad_px), resample)
+        small = img.resize((W, H - pad_px), pil_resample(resample, img.mode))
         new_img.paste(small, (0, 0))
         new_top = top
         new_bottom = lat_south
@@ -1440,6 +1475,11 @@ def main():
                         help="Factor de escala para redimensionar la imagen (ej. 0.5)")
     parser.add_argument("--outsize",
                         help="Tamaño de salida: '512' o '512x' = ancho, 'x300' = alto, '200x200' = exacto")
+    parser.add_argument("--resample", choices=RESAMPLE_CHOICES, default="auto",
+                        help="Filtro para --scale, --outsize, --lat-south --compress y --o_crs. "
+                             "'nearest' no interpola en ningún paso; 'average' promedia (útil para reducir mucho). "
+                             "'auto' (por omisión): lanczos al escalar, bilinear al reproyectar. "
+                             "Las imágenes con paleta (modo P) siempre usan nearest.")
 
     parser.add_argument("--lat-south", type=float, metavar="LAT",
                         help="Latitud límite sur: crea espacio vacío debajo de esa latitud para la barra de color. "
@@ -1575,7 +1615,7 @@ def main():
         new_h = max(1, int(img.height * args.scale))
         debug_msg(
             f"Escalando imagen de {img.size} a {(new_w, new_h)} (Factor: {args.scale})")
-        img = img.resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
+        img = img.resize((new_w, new_h), resample=pil_resample(args.resample, img.mode))
 
     # Espacio sur para la colorbar (--lat-south). Se aplica ya escalada la
     # imagen y antes de cualquier reproyección, para que bounds y píxeles
@@ -1588,7 +1628,8 @@ def main():
             print("Advertencia: --lat-south requiere bounds geográficos (lat/lon). Se omite.", file=sys.stderr)
         else:
             img, metadata = make_south_room(img, metadata, args.lat_south,
-                                            compress=args.compress)
+                                            compress=args.compress,
+                                            resample=args.resample)
 
     # Reproyección de salida (--o_crs): ocurre ANTES de dibujar overlays
     dst_transform = None
@@ -1606,7 +1647,7 @@ def main():
         print(f"Info: Reproyectando de '{_crs_label(src_crs)}' a '{o_crs_used}'...")
         try:
             img, dst_transform, dst_w, dst_h, new_bounds = warp_pil_image(
-                img, src_crs, src_bounds, o_crs_used)
+                img, src_crs, src_bounds, o_crs_used, resample=args.resample)
             metadata['crs'] = o_crs_used
             metadata['bounds'] = list(new_bounds)
             debug_msg(f"Reproyección completada. Nuevo tamaño: {img.size}, nuevos bounds: {new_bounds}")
@@ -1711,7 +1752,8 @@ def main():
                 new_h = int(h_str)
                 new_w = max(1, int(src.width * new_h / src.height))
         debug_msg(f"Redimensionando imagen de {src.size} a ({new_w}, {new_h}) (--outsize {args.outsize})")
-        mapper.set_image(src.resize((new_w, new_h), resample=Image.Resampling.LANCZOS))
+        mapper.set_image(src.resize((new_w, new_h),
+                                    resample=pil_resample(args.resample, src.mode)))
 
     # Calcular tamaños dinámicos respecto a la imagen post-recorte
     img_width = mapper.image.width

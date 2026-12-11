@@ -24,7 +24,8 @@ from datetime import datetime
 from colorpalettetable import ColorPaletteTable
 from metadata import Metadata
 try:
-    from mapdrawer import MapDrawer, make_south_room, calculate_size, layer_width
+    from mapdrawer import (MapDrawer, make_south_room, calculate_size, layer_width,
+                           pil_resample, RESAMPLE_CHOICES)
 except ImportError as e:
     # Fallback si el nombre del archivo o path varía
     try:
@@ -33,13 +34,25 @@ except ImportError as e:
         make_south_room = md.make_south_room
         calculate_size = md.calculate_size
         layer_width = md.layer_width
+        pil_resample = md.pil_resample
+        RESAMPLE_CHOICES = md.RESAMPLE_CHOICES
     except ImportError:
         # Si falla, mostramos el error original
         print(f"Advertencia: No se pudo importar MapDrawer. Detalle: {e}\n(Se omitirán las decoraciones de mapa)", file=sys.stderr)
 
-        def make_south_room(img, metadata, lat_south, compress=False, n_idx=None):
+        def make_south_room(img, metadata, lat_south, compress=False, n_idx=None, resample='auto'):
             """Sin MapDrawer no hay colorbar para la que hacer espacio: no-op."""
             return img, metadata
+
+        RESAMPLE_CHOICES = ('auto', 'nearest', 'bilinear', 'cubic', 'lanczos', 'average')
+
+        def pil_resample(name='auto', mode=None, auto='lanczos'):
+            if mode == 'P':
+                return Image.Resampling.NEAREST
+            name = auto if name in (None, 'auto') else name
+            return {'nearest': Image.Resampling.NEAREST, 'bilinear': Image.Resampling.BILINEAR,
+                    'cubic': Image.Resampling.BICUBIC, 'lanczos': Image.Resampling.LANCZOS,
+                    'average': Image.Resampling.BOX}[name]
 
 # Intentamos importar rasterio para lectura avanzada de GeoTIFF
 try:
@@ -354,6 +367,9 @@ def main():
     parser.add_argument("--backcolor", "-b", action="store_true", help="Usar color B (Background) para Nodata")
     parser.add_argument("--invert", "-i", action="store_true", help="Invertir colores (blanco/negro o paleta)")
     parser.add_argument("--scale", "-s", type=float, help="Factor de escala para redimensionar la imagen (ej. 0.5)")
+    parser.add_argument("--resample", choices=RESAMPLE_CHOICES, default="auto",
+                        help="Filtro para --scale y --lat-south --compress. 'auto' (por omisión): nearest con "
+                             "--cpt (no mezcla índices de la paleta), lanczos sin ella.")
     parser.add_argument("--layer", action="append", help="Capa a dibujar: NOMBRE:COLOR:GROSOR. GROSOR < 1 es fracción del ancho, "
                              ">= 1 píxeles, N%% porcentaje (ej. COASTLINE:blue:0.0005)")
     parser.add_argument("--logo-pos", type=int, choices=[0, 1, 2, 3], help="Posición del logo (0-3)")
@@ -537,6 +553,17 @@ def main():
               file=sys.stderr)
         sys.exit(SIN_DATOS_VALIDOS)
 
+    # Filtro de escalamiento. Con paleta la imagen es 'L' con índices de la
+    # CPT (aún no 'P'): interpolarlos produce índices que no son vecinos en
+    # color, así que 'auto' es nearest.
+    if args.resample == 'auto':
+        resample_name = 'nearest' if palette else 'lanczos'
+    else:
+        resample_name = args.resample
+        if palette and resample_name != 'nearest' and (args.scale or (args.compress and args.lat_south is not None)):
+            print(f"Advertencia: --resample {resample_name} con --cpt interpola índices de la "
+                  "paleta y puede inventar colores; 'nearest' los conserva.", file=sys.stderr)
+
     # Rejilla de entrada para la huella de --stac, antes de que --lat-south
     # le añada filas vacías al sur.
     stac_input_grid = None
@@ -546,7 +573,8 @@ def main():
     # Desplazar/comprimir imagen para crear espacio sur para colorbar
     if args.lat_south is not None and cpt_obj is not None:
         img, metadata = make_south_room(img, metadata, args.lat_south,
-                                        compress=args.compress, n_idx=n_idx)
+                                        compress=args.compress, n_idx=n_idx,
+                                        resample=resample_name)
 
     # Guardar metadatos externos si se solicita
     if args.save_metadata:
@@ -607,11 +635,7 @@ def main():
         new_w = max(1, int(img.width * args.scale))
         new_h = max(1, int(img.height * args.scale))
         debug_msg(f"Escalando imagen de {img.size} a {(new_w, new_h)} (Factor: {args.scale})")
-        resample_method = Image.Resampling.LANCZOS
-        if palette:
-            # Si hay paleta, usamos NEAREST para no alterar los índices de color
-            resample_method = Image.Resampling.NEAREST
-        img = img.resize((new_w, new_h), resample=resample_method)
+        img = img.resize((new_w, new_h), resample=pil_resample(resample_name, img.mode))
 
     uses_mapdrawer = (args.logo_pos is not None or args.layer or args.timestamp_pos is not None
                        or args.timestamp or args.legend_pos is not None or args.clip)

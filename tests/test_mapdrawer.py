@@ -655,3 +655,118 @@ class TestLanotDir:
             env=env, capture_output=True, text=True, timeout=120)
         expected = os.path.join(str(tmp_path / 'recursos'), 'gpkg', 'mexico_estados.gpkg')
         assert expected in r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------------------
+# --resample
+# ---------------------------------------------------------------------------
+
+def _two_colors(w=200, h=100):
+    """Rayas verticales rojo/azul de 3 px: cualquier interpolación las mezcla."""
+    a = np.zeros((h, w, 3), np.uint8)
+    a[:, :] = (200, 0, 0)
+    a[:, (np.arange(w) // 3) % 2 == 1] = (0, 0, 200)
+    return Image.fromarray(a, 'RGB')
+
+
+def _colors(img):
+    return {c for _, c in img.convert('RGB').getcolors(maxcolors=1 << 20)}
+
+
+class TestResampleHelpers:
+    def test_auto_keeps_old_filters(self):
+        from mapdrawer import pil_resample, warp_resampling
+        from rasterio.warp import Resampling
+        assert pil_resample('auto') == Image.Resampling.LANCZOS
+        assert warp_resampling('auto') == Resampling.bilinear
+
+    @pytest.mark.parametrize('name, pil, rio', [
+        ('nearest', 'NEAREST', 'nearest'),
+        ('bilinear', 'BILINEAR', 'bilinear'),
+        ('cubic', 'BICUBIC', 'cubic'),
+        ('lanczos', 'LANCZOS', 'lanczos'),
+        ('average', 'BOX', 'average'),
+    ])
+    def test_same_name_both_libraries(self, name, pil, rio):
+        from mapdrawer import pil_resample, warp_resampling, RESAMPLE_CHOICES
+        from rasterio.warp import Resampling
+        assert name in RESAMPLE_CHOICES
+        assert pil_resample(name) == getattr(Image.Resampling, pil)
+        assert warp_resampling(name) == getattr(Resampling, rio)
+
+    @pytest.mark.parametrize('name', ['auto', 'lanczos', 'cubic', 'average'])
+    def test_palette_mode_always_nearest(self, name):
+        from mapdrawer import pil_resample
+        assert pil_resample(name, 'P') == Image.Resampling.NEAREST
+
+
+class TestWarpResample:
+    def _warp(self, img, resample):
+        from mapdrawer import warp_pil_image
+        out, *_ = warp_pil_image(img, 'EPSG:4326', (-110, 10, -90, 30),
+                                 'EPSG:3857', resample=resample)
+        return out
+
+    def test_nearest_does_not_invent_colors(self):
+        pytest.importorskip('rasterio')
+        img = _two_colors()
+        out = np.array(self._warp(img, 'nearest'))
+        valid = out[..., 3] == 255
+        got = {tuple(p) for p in out[valid][:, :3]}
+        assert got <= _colors(img)
+
+    def test_bilinear_mixes_colors(self):
+        """Control: sin él, el test de nearest pasaría también con bilinear."""
+        pytest.importorskip('rasterio')
+        img = _two_colors()
+        out = np.array(self._warp(img, 'bilinear'))
+        got = {tuple(p) for p in out[out[..., 3] == 255][:, :3]}
+        assert not got <= _colors(img)
+
+    @pytest.mark.parametrize('resample', ['cubic', 'lanczos'])
+    def test_overshoot_is_clipped_not_wrapped(self, resample):
+        """cubic y lanczos dan > 255 junto a un borde; sin clip, astype(uint8)
+        lo vuelve casi negro (269 -> 13)."""
+        pytest.importorskip('rasterio')
+        a = np.full((100, 200, 3), 255, np.uint8)
+        a[:, ::8] = 0
+        a[:, 1::8] = 0
+        img = Image.fromarray(a, 'RGB')
+        near = np.array(self._warp(img, 'nearest'))[..., 0]
+        out = np.array(self._warp(img, resample))
+        r, alpha = out[..., 0], out[..., 3]
+        wrapped = (near == 255) & (r < 30) & (alpha == 255)
+        assert wrapped.sum() == 0
+
+
+class TestResampleCli:
+    def _run(self, tmp_path, *extra):
+        src = tmp_path / 'in.png'
+        _two_colors().save(src)
+        out = tmp_path / 'out.png'
+        r = subprocess.run([sys.executable, MAPDRAWER, str(src), '-o', str(out), *extra],
+                           capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, r.stderr
+        return Image.open(out)
+
+    @pytest.mark.parametrize('size', [['--scale', '0.37'], ['--outsize', '77x41']])
+    def test_nearest_keeps_colors(self, tmp_path, size):
+        out = self._run(tmp_path, *size, '--resample', 'nearest')
+        assert _colors(out) <= _colors(_two_colors())
+
+    @pytest.mark.parametrize('size', [['--scale', '0.37'], ['--outsize', '77x41']])
+    def test_default_still_interpolates(self, tmp_path, size):
+        out = self._run(tmp_path, *size)
+        assert not _colors(out) <= _colors(_two_colors())
+
+    def test_outsize_size_unchanged_by_resample(self, tmp_path):
+        out = self._run(tmp_path, '--outsize', '77x41', '--resample', 'average')
+        assert out.size == (77, 41)
+
+    def test_invalid_name_rejected(self, tmp_path):
+        src = tmp_path / 'in.png'
+        _two_colors().save(src)
+        r = subprocess.run([sys.executable, MAPDRAWER, str(src), '-o', str(tmp_path / 'o.png'),
+                            '--resample', 'gauss'], capture_output=True, text=True, timeout=120)
+        assert r.returncode == 2
+        assert 'invalid choice' in r.stderr or 'opción inválida' in r.stderr

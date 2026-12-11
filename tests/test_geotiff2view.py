@@ -158,3 +158,66 @@ def test_rgb_toma_los_metadatos_del_compuesto():
 def test_un_archivo_conserva_la_ruta_completa():
     entrada = '/data/vistas/sounder/noaa21_atms-cris_Temperature_497mb_20260630_184728_wgs84_geo_5km.tif'
     assert nombre_para_metadatos(entrada, [entrada], 'x') == entrada
+
+
+# ---------------------------------------------------------------------------
+# --resample
+# ---------------------------------------------------------------------------
+
+def _png(entrada, salida, *extra):
+    r = subprocess.run([sys.executable, GEOTIFF2VIEW, entrada, '-o', salida, *extra],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+def _colores(ruta):
+    """Colores de la franja superior (30 %). Solo ahí: geotiff2view dibuja la
+    barra de color abajo, y con todos sus colores cualquier comparación de
+    subconjuntos pasaría sin probar nada."""
+    from PIL import Image
+    img = Image.open(ruta).convert('RGB')
+    franja = img.crop((0, 0, img.width, int(img.height * 0.3)))
+    return {c for _, c in franja.getcolors(maxcolors=1 << 20)}
+
+
+@pytest.fixture
+def tif_rayas(tmp_path):
+    """Tablero de 3 px entre dos valores lejanos de la paleta: interpolar los
+    índices da colores intermedios que la imagen sin escalar no tiene. Tablero
+    y no rayas: --lat-south --compress solo reduce el alto, y unas rayas
+    verticales lo dejarían pasar sin mezclar nada."""
+    i = np.arange(256) // 3
+    datos = np.where((i[:, None] + i[None, :]) % 2 == 0, 0.1, 0.9).astype('float32')
+    return _escribir_tif(str(tmp_path / 'rayas.tif'), datos, float('nan'))
+
+
+@pytest.mark.parametrize('extra', [['--scale', '0.37'],
+                                   ['--lat-south', '22', '--compress']])
+def test_cpt_auto_es_nearest(tif_rayas, tmp_path, extra):
+    """Con CPT, 'auto' no mezcla índices: ni al escalar ni al comprimir para
+    la barra (esto último usaba LANCZOS sobre los índices hasta 2026-12)."""
+    cpt = os.path.join(CPT_DIR, 'ndvi.cpt')
+    base = str(tmp_path / 'base.png')
+    _png(tif_rayas, base, '-p', cpt)
+    out = str(tmp_path / 'out.png')
+    _png(tif_rayas, out, '-p', cpt, *extra)
+    assert _colores(out) <= _colores(base)
+
+
+def test_cpt_con_interpolacion_avisa(tif_rayas, tmp_path):
+    cpt = os.path.join(CPT_DIR, 'ndvi.cpt')
+    r = _png(tif_rayas, str(tmp_path / 'out.png'), '-p', cpt,
+             '--scale', '0.37', '--resample', 'lanczos')
+    assert '--resample lanczos con --cpt' in r.stderr
+
+
+def test_sin_cpt_nearest_no_interpola(tif_rayas, tmp_path):
+    base = str(tmp_path / 'base.png')
+    _png(tif_rayas, base)
+    near = str(tmp_path / 'near.png')
+    _png(tif_rayas, near, '--scale', '0.37', '--resample', 'nearest')
+    lanc = str(tmp_path / 'lanc.png')
+    _png(tif_rayas, lanc, '--scale', '0.37')
+    assert _colores(near) <= _colores(base)
+    assert not _colores(lanc) <= _colores(base)
