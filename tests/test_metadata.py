@@ -227,6 +227,18 @@ class TestEnrichFromFilename:
         assert m.get('product') == 'Total Ozone'
         assert m.get('units') == 'DU'
 
+    def test_omps_so2_trm(self):
+        # Nombre como lo escribe Polar2Grid 3.3 con el lector omps_edr (tahan,
+        # 2026-12-14). No debe confundirse con el ozono: 'columnamountso2' no
+        # contiene 'columnamounto3'.
+        m = Metadata()
+        m.enrich_from_filename(
+            'noaa21_omps_s_ColumnamountSO2_TRM_20261214_194951_wgs84_geo_5km.tif')
+        assert m.get('satellite') == 'NOAA-21'
+        assert m.get('sensor') == 'OMPS'
+        assert m.get('product') == 'SO2 (5-10 km)'
+        assert m.get('units') == 'DU'
+
     def test_mirs_atms(self):
         # Nombres como los escribe Polar2Grid con el lector mirs (tahan, 2026-09-26)
         casos = [

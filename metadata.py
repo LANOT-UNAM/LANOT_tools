@@ -501,6 +501,12 @@ class Metadata:
                 # omps_a_geotiff.py de la cadena polar con el nombre de la
                 # variable del NetCDF, como haria Polar2Grid.
                 ('columnamounto3',   'Total Ozone',          'DU'),
+                # SO2 de OMPS (V8TOS de CSPP), con el lector omps_edr de
+                # Polar2Grid 3.3: noaa21_omps_s_ColumnamountSO2_TRM_... De los
+                # cuatro, la cadena publica solo TRM, la capa de 5-10 km, que es
+                # la de la pluma del Popocatepetl (decidido el 2026-12-14). La
+                # etiqueta dice la capa porque el numero depende de ella.
+                ('columnamountso2_trm', 'SO2 (5-10 km)',     'DU'),
                 # Microondas de ATMS, CSPP MiRS. Polar2Grid bautiza con el nombre
                 # del producto del lector mirs: noaa21_atms_rain_rate_..., _tpw_,
                 # _btemp_88v_. Cada canal lleva su frecuencia en la etiqueta porque
